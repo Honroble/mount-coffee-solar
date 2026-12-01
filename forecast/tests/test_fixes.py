@@ -155,3 +155,25 @@ def test_health_check_reports_gaps_and_missing_files(tmp_path):
     assert d.startswith("FAIL") and "longest 13:41 for 319 min" in d and "iv1 no file" in d
     _w = [l for l in lines if "DC string check" in l][0]
     assert _w.startswith("WARN")
+
+
+def test_gap_filler_stops_cleanly_when_portal_unreachable(tmp_path, monkeypatch, capsys):
+    import pytest
+    calls = []
+    F = _fake_portal(monkeypatch, tmp_path, calls)
+    import requests
+    monkeypatch.setattr(F.time, "sleep", lambda s: None)
+    n = {"ensure": 0}
+
+    def down(self):
+        n["ensure"] += 1
+        raise requests.exceptions.ConnectTimeout("timed out")
+    import portal_collector as P
+    P.Portal.ensure = down
+    today = datetime.now(timezone.utc).replace(tzinfo=None).date()
+    _write(tmp_path, today - timedelta(days=1), range(0, 600))
+    monkeypatch.setattr(sys, "argv", ["x", "--date", str(today - timedelta(days=1)), "--files", "iv2"])
+    with pytest.raises(SystemExit) as e:
+        F.main()
+    assert e.value.code == 3 and n["ensure"] == 3                 # retried 3 times, then a clear stop, no traceback
+    assert "Cannot reach the Gantner portal" in capsys.readouterr().out

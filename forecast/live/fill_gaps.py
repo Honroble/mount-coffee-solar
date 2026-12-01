@@ -19,6 +19,7 @@ import argparse
 import csv
 import os
 import re
+import time
 import sys
 from datetime import datetime, timedelta, timezone
 
@@ -84,6 +85,31 @@ def nearest_file(live, prefix, day):
     return best[1] if best else None
 
 
+import requests  # noqa: E402
+
+NETWORK_ERRORS = (requests.exceptions.ConnectionError, requests.exceptions.Timeout, OSError)
+
+
+def retry(fn, tries=3, wait_s=20):
+    """The PC's connection to the portal drops for a minute at a time: try again before giving up."""
+    for i in range(tries):
+        try:
+            return fn()
+        except NETWORK_ERRORS:
+            if i == tries - 1:
+                raise
+            time.sleep(wait_s)
+
+
+def stop_offline(e, tried, a, sp):
+    print(f"\nCannot reach the Gantner portal ({type(e).__name__}). Nothing more can be fetched now.")
+    print("Check the PC's internet connection, then run the same command again - it carries on where it stopped.")
+    if a.auto:
+        with open(sp, "w", encoding="utf-8") as fh:
+            json.dump(tried, fh, indent=1)
+    sys.exit(3)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", default=os.path.join(HERE, "config.json"))
@@ -135,7 +161,10 @@ def main():
                 continue
             if p is None:
                 p = Portal(cfg)
-                p.ensure()
+                try:
+                    retry(p.ensure)
+                except Exception as e:
+                    stop_offline(e, tried, a, sp)
             seen = {stamp(r) for r in body}
             added = []
             for g0, g1 in gaps:
@@ -150,7 +179,10 @@ def main():
                     budget -= 1
                     t2 = min(g1, t + timedelta(hours=CHUNK_H))
                     try:
-                        header, rows = parse_csv(p.download(group, chans, t, t2))
+                        header, rows = parse_csv(retry(lambda: p.download(group, chans, t, t2)))
+                    except NETWORK_ERRORS as e:            # the portal is unreachable: stop, this was not a real try
+                        tried[k] -= 1
+                        stop_offline(e, tried, a, sp)
                     except Exception as e:
                         print(f"  {t:%H:%M}-{t2:%H:%M}: download failed ({str(e)[:120]})")
                         t = t2
