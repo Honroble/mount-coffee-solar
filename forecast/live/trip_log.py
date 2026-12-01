@@ -243,24 +243,40 @@ def main():
         if '"ok":true' in res.replace(" ", ""):
             with open(flag, "w", encoding="utf-8") as fh:
                 fh.write(now.isoformat())
-        if changed or '"ok":true' in res.replace(" ", ""):
-            log.append(f"Trips tab: {res}")
+        ok = '"ok":true' in res.replace(" ", "")
+        log.append(f"Trips tab: {res}" if ok else f"Trips tab NOT updated ({res[:120]}) - tried again next run")
     def describe(t):
         dur = f" ({t['duration_min']} min)" if t["duration_min"] != "" else ""
         return (f"{t['trip_utc']} GMT, {t['scope']}: {t['cause']} ({t['inverters_tripped']} inverters). "
                 f"Grid frequency at P07 {t['freq_min_hz']}-{t['freq_max_hz']} Hz. Breakers: {t['breakers'] or 'n/a'}. "
                 f"Output before {t['mw_before']} MW. Restored {t['restored_utc'][-5:] or 'not yet'}{dur}. "
                 f"Estimated energy lost {t['energy_lost_mwh_est']} MWh.")
+    # notices that could not be sent last time (PC offline) are sent now
+    pend_path = os.path.join(live, "trips_notice_pending.json")
+    try:
+        pending = json.load(open(pend_path, encoding="utf-8"))
+    except Exception:
+        pending = []
+    known = {(t["trip_utc"], t["scope"]) for t in new}
+    new = new + [r for r in rows if (r["trip_utc"], r["scope"]) in {tuple(x) for x in pending} and
+                 (r["trip_utc"], r["scope"]) not in known]
+    unsent = []
     if len(new) > 2:   # backfill or a burst: one combined notice instead of many e-mails
         res = post(cfg, {"action": "notify", "kind": "trip", "subject": f"Mount Coffee solar: {len(new)} trips logged",
                          "text": "Trips found in the logger data:\n" + "\n".join("- " + describe(t) for t in sorted(new, key=lambda z: z["trip_utc"]))})
         log.append(f"trip notice ({len(new)} trips): {res}")
+        if '"ok":true' not in res.replace(" ", ""):
+            unsent = [(t["trip_utc"], t["scope"]) for t in new]
     else:
         for t in new:
             res = post(cfg, {"action": "notify", "kind": "trip",
                              "subject": f"Mount Coffee solar TRIP {t['trip_utc']} GMT ({t['scope']})",
                              "text": "PLANT TRIP at Mount Coffee solar: " + describe(t)})
             log.append(f"trip notice {t['trip_utc']} {t['scope']}: {res}")
+            if '"ok":true' not in res.replace(" ", ""):
+                unsent.append((t["trip_utc"], t["scope"]))
+    with open(pend_path, "w", encoding="utf-8") as fh:
+        json.dump(unsent, fh)
     if log:
         with open(os.path.join(live, "alerts_log.txt"), "a", encoding="utf-8") as fh:
             for line in log:
