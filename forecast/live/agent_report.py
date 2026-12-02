@@ -11,6 +11,7 @@ must be running on this PC and dashboard\\.env.local must hold the API key (setu
 import argparse
 import json
 import os
+import time
 import sys
 import urllib.request
 from datetime import datetime, timezone
@@ -59,12 +60,36 @@ def main():
     if a.dry_run:
         print(text)
         return
-    res = post(cfg, {"action": "notify", "kind": "report", "subject": f"Mount Coffee solar: {title} {now:%Y-%m-%d}", "text": text})
+    # the scheduled task and the catch-up in alerts.py can both start a report right after the PC wakes:
+    # send it only once (2 Dec: the morning report went out twice, 09:19 and 09:23)
+    sp = os.path.join(cfg["live_dir"], "reports_sent.json")
+    key = f"{now:%Y-%m-%d}_{period}"
+    try:
+        if key in json.load(open(sp, encoding="utf-8")):
+            print(f"{key} already sent, not sent again")
+            return
+    except Exception:
+        pass
+    lock = os.path.join(cfg["live_dir"], f"report_{key}.lock")
+    try:
+        if os.path.exists(lock) and time.time() - os.path.getmtime(lock) > 900:
+            os.remove(lock)                       # left over from a run that crashed
+        fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        os.close(fd)
+    except FileExistsError:
+        print(f"{key} is being sent by another run")
+        return
+    try:
+        res = post(cfg, {"action": "notify", "kind": "report", "subject": f"Mount Coffee solar: {title} {now:%Y-%m-%d}", "text": text})
+    finally:
+        try:
+            os.remove(lock)
+        except OSError:
+            pass
     with open(log, "a", encoding="utf-8") as fh:
         fh.write(f"{now:%Y-%m-%d %H:%M} report ({period}) sent [{res[:60]}]\n")
     # remember a delivered report, so alerts.py can resend one that failed (e.g. no internet right after the PC wakes)
     if '"ok":true' in res.replace(" ", ""):
-        sp = os.path.join(cfg["live_dir"], "reports_sent.json")
         try:
             sent = json.load(open(sp, encoding="utf-8"))
         except Exception:

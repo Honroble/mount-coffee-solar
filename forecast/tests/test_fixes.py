@@ -177,3 +177,25 @@ def test_gap_filler_stops_cleanly_when_portal_unreachable(tmp_path, monkeypatch,
         F.main()
     assert e.value.code == 3 and n["ensure"] == 3                 # retried 3 times, then a clear stop, no traceback
     assert "Cannot reach the Gantner portal" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------- morning report sent twice after wake (2 Dec)
+def test_report_sent_once_when_two_runs_start_together(tmp_path, monkeypatch):
+    import threading, time as _t, io
+    import agent_report as AR
+    sent = []
+
+    def slow_post(cfg, payload):
+        _t.sleep(0.3)
+        sent.append(payload["subject"])
+        return '{"ok":true}'
+    monkeypatch.setattr(AR, "post", slow_post)
+    monkeypatch.setattr(AR, "load_config", lambda p: {"live_dir": str(tmp_path)})
+    monkeypatch.setattr(AR.urllib.request, "urlopen",
+                        lambda req, timeout=0: io.BytesIO(b'{"answer": "Plant OK", "free": true}'))
+    monkeypatch.setattr(sys, "argv", ["x", "--period", "evening"])
+    ts = [threading.Thread(target=AR.main) for _ in range(2)]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    AR.main()                                                    # a later catch-up run
+    assert len(sent) == 1
