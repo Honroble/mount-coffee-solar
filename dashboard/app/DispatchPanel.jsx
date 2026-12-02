@@ -67,8 +67,13 @@ export default function DispatchPanel({ live }) {
   const state = (ok, warn) => (ok ? "ok" : warn ? "warn" : "bad");
   const C = { ok: "#3fb950", warn: "#d29922", bad: "#f85149" };
   const Out = ({ label, value, st, note }) => (
-    <div className="kpi"><div className="label"><span className="dot" style={{ background: C[st] }} /> {label}</div><div className="value" style={{ fontSize: 24 }}>{value}</div>{note && <div className="note">{note}</div>}</div>
+    <div className={`kpi out st-${st}`}><div className="label"><span className="dot" style={{ background: C[st] }} /> {label}</div>
+      <div className="value" style={{ fontSize: 24, color: st === "ok" ? undefined : C[st] }}>{value}</div>{note && <div className="note">{note}</div>}</div>
   );
+  const capSt = r.cap !== null ? "warn" : r.margin < 0 ? "warn" : "ok";
+  const capNote = r.cap !== null ? `≈ ${f1(r.cap)} MW: keeps a solar collapse within the reserve`
+    : r.margin < 0 ? `capping solar would not fix the negative margin: the largest loss is ${r.largest.what} (${f1(r.largest.mw)} MW), not solar`
+    : "reserve covers the forecast solar drop";
 
   return (
     <section className="panel" id="dispatch">
@@ -78,7 +83,7 @@ export default function DispatchPanel({ live }) {
       </div>
       <div className="grid two">
         <div>
-          <table className="dtable"><tbody>
+          <table className="dtable dispatch"><tbody>
             <tr><td>System load (MW)</td><td><NumberIn value={s.load} onChange={(v) => upd("load", v)} /></td><td /></tr>
             {s.hydro.map((u, i) => (
               <tr key={`h${i}`}><td><label><input type="checkbox" checked={u.on} onChange={(e) => updUnit("hydro", i, "on", e.target.checked)} /> Hydro unit {i + 1} ({u.cap} MW)</label></td>
@@ -89,21 +94,20 @@ export default function DispatchPanel({ live }) {
                 <td><NumberIn value={u.mw} onChange={(v) => updUnit("thermal", i, "mw", v)} /> MW</td><td className="sub">{u.on ? `${f1(u.cap - u.mw)} MW spare` : "off"}</td></tr>
             ))}
             <tr><td>Regional import now (MW)</td><td><NumberIn value={s.ppa} onChange={(v) => upd("ppa", v)} /></td><td className="sub">limit <NumberIn value={s.ppaLimit} onChange={(v) => upd("ppaLimit", v)} w={56} /> MW</td></tr>
-            <tr><td>Solar now (live)</td><td><b>{f1(solar.now)} MW</b></td><td className="sub">could fall to {f1(solar.minNext)} MW within the hour{solar.sky ? ` · sky ${solar.sky.name}: hold ${f1(solar.sky.mw)} MW (${solar.sky.pct} %)` : ""}</td></tr>
+            <tr><td>Solar now <span className="sub">(15-min average, from the forecast)</span></td><td><b>{f1(solar.now)}</b> MW</td><td className="sub">could fall to {f1(solar.minNext)} MW within the hour{solar.sky ? ` · sky ${solar.sky.name}: hold ${f1(solar.sky.mw)} MW (${solar.sky.pct} %)` : ""}</td></tr>
             <tr><td>Minimum synchronous share</td><td><NumberIn value={s.minSyncPct} onChange={(v) => upd("minSyncPct", v)} /> %</td><td className="sub">your rule</td></tr>
           </tbody></table>
         </div>
-        <div className="grid kpis" style={{ margin: 0, alignContent: "start" }}>
+        <div className="grid kpis dout" style={{ margin: 0, alignContent: "start" }}>
           <Out label="Supply − load" value={`${f1(r.balance)} MW`} st={state(Math.abs(r.balance) < 3, Math.abs(r.balance) < 8)} note={`supply ${f1(r.supply)} MW`} />
           <Out label="Spinning reserve" value={`${f1(r.reserve)} MW`} st={state(r.margin >= 0, r.margin > -5)} note={`largest loss: ${r.largest.what}, ${f1(r.largest.mw)} MW`} />
           <Out label="Reserve margin" value={`${f1(r.margin)} MW`} st={state(r.margin >= 0, r.margin > -5)} note="reserve − largest single loss" />
           <Out label="Tie-line margin" value={`${f1(r.tie)} MW`} st={state(r.tie >= 5, r.tie >= 0)} note="import limit − import now" />
           <Out label="Synchronous share" value={r.syncPct === null ? "—" : `${Math.round(r.syncPct)} %`} st={state(r.syncPct >= s.minSyncPct, r.syncPct >= s.minSyncPct - 10)} note="hydro + thermal ÷ load" />
-          <Out label="Solar cap (PowerLimit_User)" value={r.cap === null ? "not needed" : `${r.capPct} %`} st={r.cap === null ? "ok" : "warn"}
-               note={r.cap === null ? "reserve covers the forecast solar drop" : `≈ ${f1(r.cap)} MW: keeps a solar collapse within the reserve`} />
+          <Out label="Solar cap (PowerLimit_User)" value={r.cap === null ? (r.margin < 0 ? "no help" : "not needed") : `${r.capPct} %`} st={capSt} note={capNote} />
+          <div className="sub dnote">Largest-loss candidates: {r.losses.map((l) => `${l.what} ${f1(l.mw)} MW`).join(" · ")}. Unit sizes from the LEC system (hydro 4 × 22 MW, thermal 10 + 10 + 18 MW, import limit 50 MW); edit them if they change.</div>
         </div>
       </div>
-      <div className="sub" style={{ marginTop: 8 }}>Largest-loss candidates: {r.losses.map((l) => `${l.what} ${f1(l.mw)} MW`).join(" · ")}. Unit sizes from the LEC system (hydro 4 × 22 MW, thermal 10 + 10 + 18 MW, import limit 50 MW); edit them if they change.</div>
     </section>
   );
 }

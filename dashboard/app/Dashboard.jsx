@@ -17,7 +17,7 @@ import HealthSection from "./HealthSection";
 import DispatchPanel from "./DispatchPanel";
 import VerificationSection from "./VerificationSection";
 import {
-  ResponsiveContainer, LineChart, Line, XAxis, YAxis, Tooltip, CartesianGrid, BarChart, Bar, ReferenceArea,
+  ResponsiveContainer, LineChart, Line, XAxis, YAxis, Tooltip, CartesianGrid, BarChart, Bar, ReferenceArea, ReferenceLine,
 } from "recharts";
 
 const C = { actual: "#e6edf3", f15: "#f5a524", f30: "#d2a8ff", f60: "#3fb6c9", cs: "#6b7a8c", good: "#3fb950", bad: "#f85149" };
@@ -143,6 +143,15 @@ function LiveSection({ live, trimNight = false }) {
     return first > 6 ? all.slice(first - 6) : all;
   }, [live, n, trimNight]);
 
+  // the 5-min point of the chart that contains the present time, for the "now" line
+  const nowT = (() => {
+    if (!series.length) return null;
+    const t = Date.parse(live.now || new Date().toISOString());
+    let best = null, bd = Infinity;
+    for (const p of series) { const d = Math.abs(Date.parse(p.t) - t); if (d < bd) { bd = d; best = p.t; } }
+    return bd <= 600000 ? best : null;
+  })();
+
   return (
     <section className="panel">
       {lowWarn && <div className="lowwarn">⚠ LOW OUTPUT FORECAST · {lowWarn}</div>}
@@ -162,12 +171,13 @@ function LiveSection({ live, trimNight = false }) {
       {f && f.status && f.status !== "ok" && <div className="warn-text" style={{ marginBottom: 8 }}>Forecast status: {f.status}</div>}
 
       <div className="avfrow">
-        <Kpi label="Actual MW" value={nFresh ? fmt(w.pv_sum_mw) : fmt(live.plant?.p_mw)} unit="MW"
-             note={nFresh ? `PV-Sum at ${w.time_utc.slice(11, 19)} GMT` : live.plant ? `logger ${hhmm(live.plant.time)} GMT` : ""} />
+        <Kpi label="Solar now · 10-s reading" value={nFresh ? fmt(w.pv_sum_mw) : fmt(live.plant?.p_mw)} unit="MW"
+             note={nFresh ? `PV-Sum at ${w.time_utc.slice(11, 19)} GMT` : live.plant ? `1-min logger value, ${hhmm(live.plant.time)} GMT` : ""} />
         {[1, 2, 3, 4].map((i) => (
           <Kpi key={i} label={`STS${i}`} value={nFresh && w[`sts${i}_kw`] != null ? (w[`sts${i}_kw`] / 1000).toFixed(2) : "—"} unit="MW" note="live" />
         ))}
-        <Kpi label="Current MW" value={fmt(last5 ?? f?.p_now)} unit="MW" note={last5 != null ? "average, last 5 min" : "average, last 15 min"} />
+        <Kpi label={last5 != null ? "Solar · 5-min average" : "Solar · 15-min average"} value={fmt(last5 ?? f?.p_now)} unit="MW"
+             note="what the forecasts start from" />
         <Kpi label="In 15 minutes" value={fmt(f?.p15)} unit="MW" note={f ? `clear sky ${fmt(f.cs15, 1)}` : ""} />
         <Kpi label="In 30 minutes" value={fmt(f?.p30)} unit="MW" note={f ? `clear sky ${fmt(f.cs30, 1)}` : ""} />
         <Kpi label="In 60 minutes" value={fmt(f?.p60)} unit="MW" note={f ? `clear sky ${fmt(f.cs60, 1)}` : ""} />
@@ -190,6 +200,7 @@ function LiveSection({ live, trimNight = false }) {
             <Line dataKey="f15" name="Forecast 15 min" stroke={C.f15} dot={false} connectNulls isAnimationActive={false} />
             <Line dataKey="f30" name="Forecast 30 min" stroke={C.f30} dot={false} connectNulls isAnimationActive={false} />
             {show60 && <Line dataKey="f60" name="Forecast 60 min" stroke={C.f60} dot={false} connectNulls isAnimationActive={false} />}
+            {nowT && <ReferenceLine x={nowT} stroke="#f0c000" strokeDasharray="2 3" label={{ value: "now", fill: "#f0c000", fontSize: 11, position: "insideTopRight" }} />}
           </LineChart>
         </ResponsiveContainer>
       ) : (
@@ -206,21 +217,34 @@ function PlantNow({ live }) {
     <div className="grid two">
       <section className="panel">
         <div className="panel-head">
-          <div><h2>Inverters right now</h2><div className="sub">Latest 1-minute reading, kW. Green = producing, red = no output.</div></div>
-          {live.plant && <div className="sub">{hhmm(live.plant.time)} GMT · {fmt(live.plant.p_mw)} MW · {fmt(live.plant.freq_hz, 2)} Hz</div>}
+          <div><h2>Inverters right now</h2><div className="sub">Latest 1-minute reading, kW. Brighter green = more output, amber = well below the other inverters in its station (under 70 % of the station median), red = no output.</div></div>
+          {live.plant && <div className="note-right">{hhmm(live.plant.time)} GMT · inverter sum (1-min) {fmt(live.plant.p_mw)} MW · {fmt(live.plant.freq_hz, 2)} Hz</div>}
         </div>
-        {live.plant ? stations.map((s) => (
-          <div className="station" key={s}>
-            <div className="sub">{s}</div>
-            <div className="inv-grid">
-              {live.inverters.filter((i) => i.station === s).map((i) => (
-                <div key={i.name} className={`inv ${i.kw === null ? "" : i.online ? "on" : "off"}`} title={i.name}>
-                  <div className="n">{i.name.split(".")[1].replace("INV", "")}</div>{i.kw === null ? "—" : Math.round(i.kw)}
-                </div>
-              ))}
+        {live.plant ? stations.map((s) => {
+          const inv = live.inverters.filter((i) => i.station === s);
+          const on = inv.filter((i) => i.online && i.kw != null).map((i) => i.kw).sort((a, b) => a - b);
+          const med = on.length ? on[Math.floor(on.length / 2)] : null;
+          const max = on.length ? on[on.length - 1] : null;
+          return (
+            <div className="station" key={s}>
+              <div className="sub" title={med != null ? `${s} median ${Math.round(med)} kW` : undefined}>{s}</div>
+              <div className="inv-grid">
+                {inv.map((i) => {
+                  const low = i.online && med != null && med > 20 && i.kw < 0.7 * med;
+                  const shade = i.online && max ? 0.12 + 0.33 * Math.max(0, Math.min(1, i.kw / max)) : null;
+                  const num = i.name.split(".")[1].replace("INV", "").padStart(2, "0");
+                  return (
+                    <div key={i.name} className={`inv ${i.kw === null ? "" : !i.online ? "off" : low ? "low" : "on"}`}
+                         style={shade != null && !low ? { background: `rgba(63, 185, 80, ${shade.toFixed(2)})` } : undefined}
+                         title={`${i.name}: ${i.kw == null ? "no reading" : `${Math.round(i.kw)} kW`}${low ? ` - well below the ${s} median (${Math.round(med)} kW)` : ""}`}>
+                      <div className="n">{num}</div>{i.kw === null ? "—" : Math.round(i.kw)}
+                    </div>
+                  );
+                })}
+              </div>
             </div>
-          </div>
-        )) : <div className="empty">Waiting for the first live reading.</div>}
+          );
+        }) : <div className="empty">Waiting for the first live reading.</div>}
       </section>
       <section className="panel">
         <div className="panel-head">
