@@ -22,6 +22,7 @@ import json
 import os
 import sys
 import time
+import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone
 
@@ -320,6 +321,25 @@ def summary(cfg, live, now, widgets):
     return "\n".join(lines), row
 
 
+def dashboard_up(url="http://127.0.0.1:3000/", timeout=20):
+    """True if the dashboard answers. A slow answer counts as up; only a refused/failed connection counts as down."""
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as r:
+            return r.status < 500
+    except urllib.error.HTTPError as e:
+        return e.code < 500
+    except (urllib.error.URLError, ConnectionError) as e:
+        reason = getattr(e, "reason", e)
+        return isinstance(reason, TimeoutError) or "timed out" in str(reason)
+    except TimeoutError:
+        return True
+
+
+def log_line(live, text):
+    with open(os.path.join(live, "alerts_log.txt"), "a", encoding="utf-8") as fh:
+        fh.write(f"{datetime.now(timezone.utc):%Y-%m-%d %H:%M} {text}\n")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", default=os.path.join(HERE, "config.json"))
@@ -434,6 +454,17 @@ def main():
                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0))
         except Exception:
             pass
+    # dashboard watchdog: the web dashboard (port 3000) stopped on 4 Dec without an error - restart it if it is down
+    try:
+        dash_ok = dashboard_up()
+        if not dash_ok:
+            vbs = os.path.normpath(os.path.join(HERE, "..", "..", "dashboard", "start_dashboard.vbs"))
+            if os.name == "nt" and os.path.exists(vbs):
+                import subprocess
+                subprocess.Popen(["wscript", vbs], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                log_line(live, f"dashboard was not answering on port 3000 - restarted ({vbs})")
+    except Exception as e:
+        log_line(live, f"dashboard watchdog failed: {e}")
     # daily DC string check (string_check.py), once after 14:00 GMT on the midday window; yesterday's is caught up
     # (at most once an hour) when the PC was off or offline at 14:00 - the logger still holds the data
     todo = []
