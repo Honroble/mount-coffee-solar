@@ -28,7 +28,8 @@ sys.path.insert(0, HERE)
 from portal_collector import Portal, load_config, load_extra, parse_csv, file_channels  # noqa: E402
 
 FILES = ["iv2", "iv1", "grid", "ctrl", "inv"]
-MIN_GAP = 2            # minutes missing in a row before a span is downloaded
+MIN_GAP = 2            # hourly (--auto) run: download a span only when 2+ minutes are missing in a row
+OVERLAP_MIN = 2        # each download asks for a few extra minutes either side, so no minute is lost where two pieces join
 CHUNK_H = 3            # longest span per download
 
 
@@ -54,7 +55,7 @@ def stamp(r):
         return None
 
 
-def find_gaps(day, body, now=None):
+def find_gaps(day, body, now=None, min_gap=MIN_GAP):
     """Missing spans (exclusive ends) in the day, including before the first and after the last saved minute.
     The end of today stops 5 minutes before now (the collector is still appending there)."""
     start = datetime(day.year, day.month, day.day) - timedelta(minutes=1)
@@ -68,7 +69,7 @@ def find_gaps(day, body, now=None):
         return []
     gaps, prev = [], have[0]
     for t in have[1:]:
-        if (t - prev).total_seconds() / 60 > MIN_GAP:
+        if (t - prev).total_seconds() / 60 > min_gap:
             gaps.append((prev, t))
         prev = t
     return gaps
@@ -117,6 +118,8 @@ def main():
     ap.add_argument("--files", nargs="+", default=FILES, choices=FILES)
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--auto", action="store_true", help="remember tried spans; give up on a span after 2 tries")
+    ap.add_argument("--min-gap", type=int, default=None,
+                    help="fetch a span only when more than this many minutes apart (default: 2 for --auto, 1 by hand, so single missing minutes are filled)")
     a = ap.parse_args()
     cfg = load_config(a.config)
     live = cfg["live_dir"]
@@ -144,7 +147,7 @@ def main():
             head, units, body = read_rows(template)
             if template != path:
                 body = []
-            gaps = find_gaps(day, body)
+            gaps = find_gaps(day, body, min_gap=a.min_gap if a.min_gap is not None else (MIN_GAP if a.auto else 1))
             if a.auto:
                 gaps = [g for g in gaps if tried.get(f"{prefix} {g[0]:%Y-%m-%d %H:%M}-{g[1]:%H:%M}", 0) < 2]
             if not gaps:
@@ -179,7 +182,7 @@ def main():
                     budget -= 1
                     t2 = min(g1, t + timedelta(hours=CHUNK_H))
                     try:
-                        header, rows = parse_csv(retry(lambda: p.download(group, chans, t, t2)))
+                        header, rows = parse_csv(retry(lambda: p.download(group, chans, t - timedelta(minutes=OVERLAP_MIN), t2 + timedelta(minutes=OVERLAP_MIN))))
                     except NETWORK_ERRORS as e:            # the portal is unreachable: stop, this was not a real try
                         tried[k] -= 1
                         stop_offline(e, tried, a, sp)

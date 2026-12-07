@@ -199,3 +199,29 @@ def test_report_sent_once_when_two_runs_start_together(tmp_path, monkeypatch):
     [t.join() for t in ts]
     AR.main()                                                    # a later catch-up run
     assert len(sent) == 1
+
+
+# ---------------------------------------------------------------- gap filler: no minute lost where download pieces join
+def test_gap_filler_no_minute_lost_at_piece_joins(tmp_path, monkeypatch):
+    calls = []
+    F = _fake_portal(monkeypatch, tmp_path, calls)        # the fake leaves out the first minute of every piece
+    day = datetime.now(timezone.utc).replace(tzinfo=None).date() - timedelta(days=2)
+    _write(tmp_path, day - timedelta(days=1), range(0, 1440))   # template for the channel list
+    monkeypatch.setattr(sys, "argv", ["x", "--date", f"{day:%Y-%m-%d}", "--files", "iv2"])
+    F.main()
+    assert _rows(tmp_path, day) == 1440                    # whole missing day: every minute, joins included
+
+
+def test_gap_filler_fills_single_missing_minutes_by_hand(tmp_path, monkeypatch):
+    calls = []
+    F = _fake_portal(monkeypatch, tmp_path, calls)
+    day = datetime.now(timezone.utc).replace(tzinfo=None).date() - timedelta(days=2)
+    _write(tmp_path, day, [m for m in range(1440) if m not in (180, 360, 540, 720)])
+    monkeypatch.setattr(sys, "argv", ["x", "--date", f"{day:%Y-%m-%d}", "--files", "iv2"])
+    F.main()
+    assert _rows(tmp_path, day) == 1440
+    calls.clear()
+    monkeypatch.setattr(sys, "argv", ["x", "--auto", "--files", "iv2"])   # the hourly run still skips single minutes
+    _write(tmp_path, day, [m for m in range(1440) if m != 180])
+    F.main()
+    assert not [c for c in calls if (c[0] + timedelta(minutes=3)).date() == day]   # a day's pieces start at 23:57 the day before (overlap)
