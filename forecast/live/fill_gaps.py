@@ -29,8 +29,15 @@ from portal_collector import Portal, load_config, load_extra, parse_csv, file_ch
 
 FILES = ["iv2", "iv1", "grid", "ctrl", "inv"]
 MIN_GAP = 2            # hourly (--auto) run: download a span only when 2+ minutes are missing in a row
-OVERLAP_MIN = 2        # each download asks for a few extra minutes either side, so no minute is lost where two pieces join
 CHUNK_H = 3            # longest span per download
+# The logger returns the minutes AFTER the window start, up to and including the end, and loses the minutes up
+# to the next 3-hour mark when a window starts just before one (probe_boundary.py, 7 Dec). So every download
+# starts exactly on a 3-hour mark (00:00, 03:00 ...) and pieces follow on without gaps.
+
+
+def block_start(t):
+    """The 3-hour mark at or before t."""
+    return t.replace(hour=t.hour - t.hour % CHUNK_H, minute=0, second=0, microsecond=0)
 
 
 def group_of(prefix):
@@ -173,16 +180,17 @@ def main():
             for g0, g1 in gaps:
                 k = f"{prefix} {g0:%Y-%m-%d %H:%M}-{g1:%H:%M}"
                 tried[k] = tried.get(k, 0) + 1
-                t = g0
-                while t < g1:
+                t = block_start(g0)                       # the first missing minute is g0 + 1, after t
+                last = g1 - timedelta(minutes=1)          # the last missing minute
+                while t < last:
                     if budget <= 0:
                         print("  download budget for this run used up; the rest is fetched next run")
                         tried[k] -= 1                     # not a real try
                         break
                     budget -= 1
-                    t2 = min(g1, t + timedelta(hours=CHUNK_H))
+                    t2 = min(last, t + timedelta(hours=CHUNK_H))
                     try:
-                        header, rows = parse_csv(retry(lambda: p.download(group, chans, t - timedelta(minutes=OVERLAP_MIN), t2 + timedelta(minutes=OVERLAP_MIN))))
+                        header, rows = parse_csv(retry(lambda: p.download(group, chans, t, t2)))
                     except NETWORK_ERRORS as e:            # the portal is unreachable: stop, this was not a real try
                         tried[k] -= 1
                         stop_offline(e, tried, a, sp)

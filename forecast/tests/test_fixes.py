@@ -77,8 +77,13 @@ def test_satellite_download_retried_and_old_copy_kept(tmp_path, monkeypatch):
 def _fake_portal(monkeypatch, tmp_path, calls):
     def download(group, chans, t, t2):
         calls.append((t, t2))
+        # like the real logger (probe_boundary.py): minutes after t up to and including t2; a window that
+        # starts within 5 minutes before a 3-hour mark also loses the minutes up to and including that mark
         rows, m = [], t.replace(second=0) + timedelta(minutes=1)
-        while m < t2:
+        mark = t.replace(hour=t.hour - t.hour % 3, minute=0, second=0) + timedelta(hours=3)
+        if mark - t <= timedelta(minutes=5):
+            m = mark + timedelta(minutes=1)
+        while m <= t2:
             rows.append([m.strftime("%d.%m.%Y"), m.strftime("%H:%M:%S"), "+0000", "1.0"])
             m += timedelta(minutes=1)
         return (["date", "time", "tz", "A"], rows)
@@ -224,4 +229,5 @@ def test_gap_filler_fills_single_missing_minutes_by_hand(tmp_path, monkeypatch):
     monkeypatch.setattr(sys, "argv", ["x", "--auto", "--files", "iv2"])   # the hourly run still skips single minutes
     _write(tmp_path, day, [m for m in range(1440) if m != 180])
     F.main()
-    assert not [c for c in calls if (c[0] + timedelta(minutes=3)).date() == day]   # a day's pieces start at 23:57 the day before (overlap)
+    d0 = datetime(day.year, day.month, day.day)
+    assert not [c for c in calls if d0 <= c[1] < d0 + timedelta(days=1)]   # no piece for this day's minutes
