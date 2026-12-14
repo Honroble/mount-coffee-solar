@@ -22,11 +22,41 @@ function latestRows(prefix) {
 
 const num = (v) => { const x = Number(v); return v === "" || v === undefined || !Number.isFinite(x) ? null : x; };
 
+// 11 Dec 2026: the logger stopped storing the relay (grid) group while inverter data kept coming. When the relay
+// data is older than STALE_MIN, the card shows estimates instead: export = 0.992 x inverter sum P (iv2; within
+// ~0.08 MW of P01 + P04 on 8 and 10 Dec) and frequency from PQM-1 (within 0.012 Hz of P07).
+const STALE_MIN = 15;
+const EXPORT_PER_INV = 0.992;
+
+function latestValue(prefix, col) {
+  const r = latestRows(prefix);
+  if (!r) return null;
+  const i = r.header.indexOf(col);
+  if (i < 0) return null;
+  for (let k = r.rows.length - 1; k >= 0; k--) {
+    const v = num(r.rows[k][i]);
+    if (v !== null) {
+      const [dd, mm, yyyy] = r.rows[k][0].split(".");
+      return { v, time: `${yyyy}-${mm}-${dd}T${r.rows[k][1]}Z` };
+    }
+  }
+  return null;
+}
+
+function estimates() {
+  const p = latestValue("iv2", "Information.Inverter sum P");
+  const f = latestValue("ctrl", "Janitza.PQM-1.Measured frequency");
+  return {
+    export_mw: p ? Math.max(0, p.v) * EXPORT_PER_INV : null, export_time: p?.time || null,
+    f_hz: f && f.v > 40 ? f.v : null, f_time: f?.time || null,
+  };
+}
+
 function localGrid() {
   const g = latestRows("grid");
   let strings = null;
   try { strings = JSON.parse(fs.readFileSync(path.join(LIVE_DIR, "string_check_latest.json"), "utf8")); } catch { /* not yet */ }
-  if (!g) return { feeders: [], strings, missing: true };
+  if (!g) return { feeders: [], strings, missing: true, stale: true, estimate: estimates() };
   const last = g.rows[g.rows.length - 1];
   const first = g.rows[0];
   const get = (row, name) => { const i = g.header.indexOf(name); return i >= 0 ? num(row[i]) : null; };
@@ -47,7 +77,9 @@ function localGrid() {
       remote_local: v("Remote_Local State"),
     };
   }).filter((f) => f.breaker !== "unknown" || f.p_kw !== null);
-  return { time, ageS: Math.round((Date.now() - Date.parse(time)) / 1000), feeders, strings };
+  const ageS = Math.round((Date.now() - Date.parse(time)) / 1000);
+  const stale = ageS > STALE_MIN * 60;
+  return { time, ageS, feeders, strings, stale, ...(stale ? { estimate: estimates() } : {}) };
 }
 
 export async function getGrid() {

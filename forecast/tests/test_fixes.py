@@ -231,3 +231,32 @@ def test_gap_filler_fills_single_missing_minutes_by_hand(tmp_path, monkeypatch):
     F.main()
     d0 = datetime(day.year, day.month, day.day)
     assert not [c for c in calls if d0 <= c[1] < d0 + timedelta(days=1)]   # no piece for this day's minutes
+
+
+# ---------------------------------------------------------------- 11 Dec: relay (grid) data stopped, inverters still arriving
+def _logger_csv(path, cols, minutes, day="14.12.2026", value="1"):
+    with open(path, "w", encoding="latin-1") as fh:
+        fh.write(";".join(["Date", "Time", "Timezone"] + cols) + "\n")
+        fh.write(";".join(["[dd.mm.YYYY]", "[HH:MM:SS]", "[+/-HHMM]"] + ["[]"] * len(cols)) + "\n")
+        for m in minutes:
+            fh.write(f"{day};{m // 60:02d}:{m % 60:02d}:00;+0000;" + ";".join([value] * len(cols)) + "\n")
+
+
+def test_grid_meter_alert(tmp_path):
+    import alerts as A
+    now = datetime(2026, 12, 14, 9, 0, tzinfo=timezone.utc)
+    _logger_csv(tmp_path / "iv2_live_20261214.csv", ["Information.Inverter sum P"], range(0, 540), value="6.5")
+    kinds = lambda: [k for k, _, _ in A.checks({}, str(tmp_path), now)[0]]
+    assert "grid_meter" in kinds()                                   # no relay file today
+    _logger_csv(tmp_path / "grid_live_20261214.csv", ["P07 (OUTGOING FEEDER ).Frequency"], range(0, 500), value="50")
+    assert "grid_meter" in kinds()                                   # relay data 40 min old
+    _logger_csv(tmp_path / "grid_live_20261214.csv", ["P07 (OUTGOING FEEDER ).Frequency"], range(0, 535), value="50")
+    assert "grid_meter" not in kinds()                               # relay data fresh
+
+
+def test_trip_log_frequency_from_pqm1(tmp_path):
+    import trip_log as T
+    rd = lambda p: T.read(str(tmp_path), p, "20261214")
+    _logger_csv(tmp_path / "ctrl_live_20261214.csv", [T.PQM_FREQ], range(0, 600), value="49.8")
+    head, rows = rd("ctrl")
+    assert T.PQM_FREQ in head and T.num(rows["09:00"][head.index(T.PQM_FREQ)]) == 49.8

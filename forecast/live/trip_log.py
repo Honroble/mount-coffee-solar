@@ -39,6 +39,7 @@ ALARMS = {2: "Grid overvoltage", 3: "Grid transient overvoltage", 4: "Grid under
 FIELDS = ["date", "trip_utc", "restored_utc", "duration_min", "scope", "inverters_tripped", "cause", "alarm_codes",
           "freq_min_hz", "freq_max_hz", "breakers", "mw_before", "energy_lost_mwh_est", "logged_utc"]
 FEEDERS = ["P07 (OUTGOING FEEDER )", "P01 - MVSTS 1..2", "P04 - MVSTS 3..5"]
+PQM_FREQ = "Janitza.PQM-1.Measured frequency"
 
 
 def num(v):
@@ -75,6 +76,7 @@ def day_trips(live, date):
     ph, pv = read(live, "iv2", ymd)
     gh, grid = read(live, "grid", ymd)
     wh, wx = read(live, "iv1", ymd)
+    ch, ctrl = read(live, "ctrl", ymd)
     if not ih or not ph:
         return []
     names = [h[:-len(".work_state_01")] for h in ih if h.endswith(".work_state_01")]
@@ -85,6 +87,9 @@ def day_trips(live, date):
     for n in names:
         groups.setdefault(n.split(".")[0], []).append(n)
     fi = gh.index(f"{FEEDERS[0]}.Frequency") if gh and f"{FEEDERS[0]}.Frequency" in gh else -1
+    # 11 Dec 2026: when the relay (grid) data is missing, PQM-1 in the control file gives grid frequency
+    # (matched P07 within 0.012 Hz on 8 Dec).
+    qi = ch.index(PQM_FREQ) if ch and PQM_FREQ in ch else -1
     gi = [wh.index(c) for c in ("FPE.PV.STS1.Pyranometer.up.irradiation_temp_compensated",
                                 "FPE.PV.STS3.Pyranometer.up.irradiation_temp_compensated") if wh and c in wh]
 
@@ -151,6 +156,12 @@ def day_trips(live, date):
                     f = num(r[fi]) if r and fi >= 0 else None
                     if f is not None and f > 40:
                         freqs.append(f)
+                if not freqs and qi >= 0:
+                    for x in range(m - 3, m + 3):
+                        r = ctrl.get(hhmm(x))
+                        f = num(r[qi]) if r else None
+                        if f is not None and f > 40:
+                            freqs.append(f)
                 brk = []
                 r = grid.get(t)
                 if r and gh:
@@ -248,7 +259,7 @@ def main():
     def describe(t):
         dur = f" ({t['duration_min']} min)" if t["duration_min"] != "" else ""
         return (f"{t['trip_utc']} GMT, {t['scope']}: {t['cause']} ({t['inverters_tripped']} inverters). "
-                f"Grid frequency at P07 {t['freq_min_hz']}-{t['freq_max_hz']} Hz. Breakers: {t['breakers'] or 'n/a'}. "
+                f"Grid frequency {t['freq_min_hz']}-{t['freq_max_hz']} Hz. Breakers: {t['breakers'] or 'n/a (no relay data)'}. "
                 f"Output before {t['mw_before']} MW. Restored {t['restored_utc'][-5:] or 'not yet'}{dur}. "
                 f"Estimated energy lost {t['energy_lost_mwh_est']} MWh.")
     # notices that could not be sent last time (PC offline) are sent now

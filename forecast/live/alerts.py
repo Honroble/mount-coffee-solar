@@ -6,6 +6,7 @@ Checks (each sent at most once per cool-down period):
   curtailment  PowerLimit_User below 100 %
   inverter     an inverter at ~0 kW for 30 min while the plant makes > 5 MW
   stale        the collector has saved nothing for 30 min in daytime
+  grid_meter   inverter data arrives but the 22 kV feeder relay (grid) data has stopped for 20 min
   disk         logger disk almost full (>= 97 % used or < 200 MB free)
   low_forecast the 15-minute forecast says output will fall below 1 MW within the next hour while the sun is up
                (clear sky >= 3 MW, plant now >= 1 MW). Sent once per drop; a "recovered" message follows when
@@ -34,7 +35,7 @@ SENT = {655.35, 6553.5, 65535}
 SAT_MW_PER_WM2 = 0.02063          # clear-sky mapping of horizontal irradiance to plant MW (plant-data model)
 LIMIT_MW = 16.64
 LOW_MW, RECOVER_MW, MIN_CLEAR_SKY_MW = 1.0, 2.0, 3.0   # low-forecast alert thresholds
-COOLDOWN_H = {"ramp": 3, "loss": 2, "curtailment": 6, "inverter": 6, "stale": 2, "disk": 24, "portal_login": 3, "poller": 3, "forecast_stale": 3}
+COOLDOWN_H = {"ramp": 3, "loss": 2, "curtailment": 6, "inverter": 6, "stale": 2, "disk": 24, "portal_login": 3, "poller": 3, "forecast_stale": 3, "grid_meter": 12}
 INVERTERS = [f"STS{s}.INV{i:02d}" for s, n in ((1, 14), (2, 14), (3, 12)) for i in range(1, n + 1)] + [f"STS4.INV{i}" for i in range(1, 13)]
 
 
@@ -155,6 +156,21 @@ def checks(cfg, live, now):
     last_t = iv2[-1][0] if iv2 else None
     if daytime and (last_t is None or now - last_t > timedelta(minutes=15)):
         found.append(("stale", "stale", f"No plant data saved since {last_t:%H:%M} GMT." if last_t else "No plant data saved today."))
+    # 11 Dec 2026: the logger stopped storing the 22 kV feeder relays (grid file) while inverter data kept coming.
+    # The "stale" check above cannot see that, so check the grid file on its own while iv2 is fresh.
+    if daytime and last_t is not None and now - last_t <= timedelta(minutes=15):
+        try:
+            _, grid = read_logger_today(live, "grid", now)
+            g_last = grid[-1][0] if grid else None
+        except Exception:
+            g_last = None
+        if g_last is None or now - g_last > timedelta(minutes=20):
+            since = f"since {g_last:%H:%M} GMT" if g_last else "all day"
+            found.append(("grid_meter", "grid_meter",
+                          f"The logger has stored no 22 kV feeder relay data (P01/P04/P07 power, voltage, frequency, breakers) {since}, "
+                          "while inverter data is still arriving. The relays have stopped reaching the logger: please check the "
+                          "relay-to-logger link (RS485/Modbus) and the relays' supply at site. Energy totals and forecasts are not "
+                          "affected (they use inverter data); the Grid tab shows estimates meanwhile."))
     # monitoring the monitoring: portal sign-in, live poller, forecast job
     try:
         with open(os.path.join(live, "collector_log.txt"), encoding="utf-8", errors="replace") as fh:

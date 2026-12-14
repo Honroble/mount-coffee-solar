@@ -21,7 +21,17 @@ export default function GridStrings() {
       <section className="panel">
         <h2>22 kV feeders</h2>
         <div className="sub">Protection relays as reported to the logger, every minute{g.time ? ` · last reading ${g.time.slice(11, 16)} GMT` : ""}. Breaker state, trips and faults are reliable; P07 active power and energy read about 34 % low (VBC and VCA voltage inputs read ~12.7 kV), so export is taken from P01 + P04 until it is repaired.</div>
-        {(() => {
+        {g.stale && (
+          <div className="sub st-warn" style={{ margin: "6px 0" }}>
+            <b>Relay data has stopped{g.time ? ` since ${g.time.slice(0, 10) === new Date().toISOString().slice(0, 10) ? "" : g.time.slice(5, 10) + " "}${g.time.slice(11, 16)} GMT` : " (none today)"}.</b>{" "}
+            The logger is not storing the 22 kV relay readings, so the table below is old. Meanwhile:{" "}
+            <b>export ≈ {g.estimate?.export_mw != null ? `${g.estimate.export_mw.toFixed(2)} MW` : "—"}</b> (estimated from the inverters
+            {g.estimate?.export_time ? `, ${g.estimate.export_time.slice(11, 16)} GMT` : ""})
+            {" · "}<b>frequency {g.estimate?.f_hz != null ? `${g.estimate.f_hz.toFixed(2)} Hz` : "—"}</b> (PQM-1).
+            Breaker states are unknown until the relay data returns.
+          </div>
+        )}
+        {!g.stale && (() => {
           const by = Object.fromEntries((g.feeders || []).map((x) => [x.key.slice(0, 3), x]));
           if (!by.P01 || !by.P04 || by.P01.p_kw === null || by.P04.p_kw === null) return null;
           const exp = by.P01.p_kw + by.P04.p_kw, p7 = by.P07?.p_kw;
