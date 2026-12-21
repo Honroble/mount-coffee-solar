@@ -302,6 +302,34 @@ def load_extra(path=os.path.join(HERE, "extra_map.csv")):
     return out
 
 
+def load_logger_names(path=os.path.join(HERE, "extra_map.csv")):
+    """Optional extra_map column logger_channel: the logger's current name for a channel we keep under its old
+    local name. The 22 kV relays were renamed on the logger on 11 Dec 2026 (e.g. "P01 - MVSTS 1..2" became
+    "P01 - MVSTS 1.2") and moved to measurement iv2; our files keep the old column names so nothing else changes."""
+    if not os.path.exists(path):
+        return {}
+    out = {}
+    with open(path, encoding="utf-8") as fh:
+        for r in csv.DictReader(fh):
+            if (r.get("logger_channel") or "").strip():
+                out[(r["file"], r["local_channel"])] = r["logger_channel"].strip()
+    return out
+
+
+def download_local(p, fname, group, chans, beg, end, names=None):
+    """Download extra channels by their logger names and return the CSV text with our local names in the header."""
+    names = load_logger_names() if names is None else names
+    ask = [names.get((fname, c), c) for c in chans]
+    text = p.download(group, ask, beg, end)
+    back = {names[(fname, c)]: c for c in chans if (fname, c) in names}
+    if not back:
+        return text
+    head, sep, rest = text.partition("\n")
+    cells = head.rstrip("\r").split(";")
+    cells = [back.get(x.strip('"'), x) if x.strip('"') in back else x for x in cells]
+    return ";".join(cells) + ("\r" if head.endswith("\r") else "") + sep + rest
+
+
 def units_of(text):
     rows = [r for r in csv.reader(io.StringIO(text[:200000]), delimiter=";") if r]
     if len(rows) > 1 and rows[1] and rows[1][0].startswith("["):
@@ -409,7 +437,7 @@ def main():
                 own = last_stamp(os.path.join(cfg["live_dir"], f"{fname}_live_{now:%Y%m%d}.csv")) or \
                     last_stamp(os.path.join(cfg["live_dir"], f"{fname}_live_{(now - timedelta(days=1)):%Y%m%d}.csv"))
                 fbeg = min(beg, max(own, now - timedelta(hours=12))) if own else beg
-                text = p.download(group, chans, fbeg, now)
+                text = download_local(p, fname, group, chans, fbeg, now)
                 header, body = parse_csv(text)
                 u = units_of(text)
                 rows = [{"local_channel": c, "unit": u.get(c, "")} for c in chans]

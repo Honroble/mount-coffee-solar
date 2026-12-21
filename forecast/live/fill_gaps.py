@@ -25,7 +25,7 @@ from datetime import datetime, timedelta, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from portal_collector import Portal, load_config, load_extra, parse_csv, file_channels  # noqa: E402
+from portal_collector import Portal, load_config, load_extra, parse_csv, file_channels, download_local  # noqa: E402
 
 FILES = ["iv2", "iv1", "grid", "ctrl", "inv"]
 MIN_GAP = 2            # hourly (--auto) run: download a span only when 2+ minutes are missing in a row
@@ -190,7 +190,8 @@ def main():
                     budget -= 1
                     t2 = min(last, t + timedelta(hours=CHUNK_H))
                     try:
-                        header, rows = parse_csv(retry(lambda: p.download(group, chans, t, t2)))
+                        header, rows = parse_csv(retry(lambda: p.download(group, chans, t, t2) if prefix in ("iv1", "iv2")
+                                                       else download_local(p, prefix, group, chans, t, t2)))
                     except NETWORK_ERRORS as e:            # the portal is unreachable: stop, this was not a real try
                         tried[k] -= 1
                         stop_offline(e, tried, a, sp)

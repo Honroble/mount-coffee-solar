@@ -90,7 +90,8 @@ def _fake_portal(monkeypatch, tmp_path, calls):
     portal = type("Portal", (), {"__init__": lambda s, c: None, "ensure": lambda s: None, "save": lambda s: None,
                                  "download": lambda s, *a: download(*a)})
     fake = types.SimpleNamespace(Portal=portal, load_config=lambda p: {"live_dir": str(tmp_path)}, load_extra=lambda: [],
-                                 parse_csv=lambda x: x, file_channels=lambda p: ["A"])
+                                 parse_csv=lambda x: x, file_channels=lambda p: ["A"],
+                                 download_local=lambda p, f, g, c, b, e: p.download(g, c, b, e))
     monkeypatch.setitem(sys.modules, "portal_collector", fake)
     sys.modules.pop("fill_gaps", None)
     import fill_gaps
@@ -260,3 +261,31 @@ def test_trip_log_frequency_from_pqm1(tmp_path):
     _logger_csv(tmp_path / "ctrl_live_20261214.csv", [T.PQM_FREQ], range(0, 600), value="49.8")
     head, rows = rd("ctrl")
     assert T.PQM_FREQ in head and T.num(rows["09:00"][head.index(T.PQM_FREQ)]) == 49.8
+
+
+# ---------------------------------------------------------------- 21 Dec: relays renamed on the logger on 11 Dec
+def test_extra_channels_downloaded_by_logger_name_saved_by_local_name():
+    import portal_collector as C
+    asked = []
+
+    class P:
+        def download(self, group, chans, beg, end):
+            asked.append((group, list(chans)))
+            return ("Date;Time;Timezone;" + ";".join(chans) + "\r\n[dd.mm.YYYY];[HH:MM:SS];[+/-HHMM];" +
+                    ";".join("[kW]" for _ in chans) + "\r\n21.12.2026;12:00:00;+0000;" + ";".join("1" for _ in chans) + "\r\n")
+
+    names = {("grid", "P01 - MVSTS 1..2.Active power"): "P01 - MVSTS 1.2.Active power"}
+    chans = ["P01 - MVSTS 1..2.Active power", "Janitza.PQM-1.Measured frequency"]
+    text = C.download_local(P(), "grid", "iv2", chans, None, None, names)
+    assert asked == [("iv2", ["P01 - MVSTS 1.2.Active power", "Janitza.PQM-1.Measured frequency"])]
+    header, body = C.parse_csv(text)
+    assert header[3:] == chans and body[0][3:] == ["1", "1"]
+    assert C.units_of(text)["P01 - MVSTS 1..2.Active power"] == "kW"
+
+
+def test_extra_map_relays_use_new_logger_names():
+    import portal_collector as C
+    n = C.load_logger_names()
+    assert n[("grid", "P07 (OUTGOING FEEDER ).Frequency")] == "P07.OUTGOING FEEDER.Frequency"
+    assert n[("grid", "P04 - MVSTS 3..5.Active power")] == "P04 - MVSTS 3.5.Active power"
+    assert ("grid", "iv2") in C.load_extra() and ("grid", "iv1") not in C.load_extra()
