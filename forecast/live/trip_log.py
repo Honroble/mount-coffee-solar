@@ -163,12 +163,25 @@ def day_trips(live, date):
                         if f is not None and f > 40:
                             freqs.append(f)
                 brk = []
-                r = grid.get(t)
-                if r and gh:
-                    for fd in FEEDERS:
+                if gh:
+                    # 22 Dec 2026: the breakers opened a minute AFTER the trip minute (grid outage 15:00, CBs open 15:01),
+                    # so look from the trip minute to 5 min after it, and if one opened, when it closed again.
+                    def cb(fd, x):
+                        r = grid.get(hhmm(x))
                         on, off = f"{fd}.C.B ON", f"{fd}.C.B OFF"
-                        if on in gh and off in gh:
-                            brk.append(f"{fd[:3]} {'open' if num(r[gh.index(off)]) == 1 else 'closed' if num(r[gh.index(on)]) == 1 else '?'}")
+                        if not r or on not in gh or off not in gh:
+                            return None
+                        return "open" if num(r[gh.index(off)]) == 1 else "closed" if num(r[gh.index(on)]) == 1 else None
+                    for fd in FEEDERS:
+                        states = [(x, cb(fd, x)) for x in range(m, min(1440, m + 6))]
+                        opened = next((x for x, st in states if st == "open"), None)
+                        if opened is None:
+                            seen = next((st for _, st in states if st), None)
+                            if seen:
+                                brk.append(f"{fd[:3]} {seen}")
+                            continue
+                        shut = next((x for x in range(opened, 1440) if cb(fd, x) == "closed"), None)
+                        brk.append(f"{fd[:3]} opened {hhmm(opened)}" + (f", closed {hhmm(shut)}" if shut is not None else ", still open"))
                 g0 = irr(tp) or irr(hhmm(m - 2))
                 mw0 = max(before) / 1000
                 lost = 0.0
@@ -184,7 +197,7 @@ def day_trips(live, date):
                     "cause": ALARMS.get(top, f"alarm code {top}") if top else "no alarm code reported",
                     "alarm_codes": " ".join(f"{c}x{n}" for c, n in sorted(codes.items(), key=lambda z: -z[1])),
                     "freq_min_hz": round(min(freqs), 2) if freqs else "", "freq_max_hz": round(max(freqs), 2) if freqs else "",
-                    "breakers": ", ".join(brk), "mw_before": round(mw0, 2), "energy_lost_mwh_est": round(lost / 1000, 2),
+                    "breakers": "; ".join(brk), "mw_before": round(mw0, 2), "energy_lost_mwh_est": round(lost / 1000, 2),
                 })
                 if scope == "plant":
                     busy.add((m, end if end else m + 120))
